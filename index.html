@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JSON Formatter &amp; Viewer</title>
+<style>
+  :root { --bg:#0f172a; --panel:#1e293b; --text:#e2e8f0; --muted:#94a3b8;
+          --accent:#38bdf8; --key:#7dd3fc; --str:#86efac; --num:#fbbf24;
+          --bool:#f472b6; --null:#f87171; --border:#334155; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+         background:var(--bg); color:var(--text); min-height:100vh; }
+  header { padding:20px 24px 0; }
+  h1 { margin:0 0 4px; font-size:1.5rem; }
+  p.sub { margin:0; color:var(--muted); font-size:.9rem; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:8px; padding:16px 24px; }
+  button, select { background:var(--panel); color:var(--text);
+    border:1px solid var(--border); border-radius:8px; padding:8px 14px;
+    font-size:.9rem; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#082f49; border-color:var(--accent); font-weight:600; }
+  .panes { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; padding:0 24px 24px; }
+  @media (max-width:800px){ .panes{grid-template-columns:1fr;} }
+  .pane { display:flex; flex-direction:column; min-height:320px; }
+  .pane h2 { font-size:.85rem; letter-spacing:.05em; text-transform:uppercase;
+             color:var(--muted); margin:0 0 8px; }
+  textarea { flex:1; min-height:320px; resize:vertical; background:var(--panel);
+    color:var(--text); border:1px solid var(--border); border-radius:10px;
+    padding:12px; font:13px/1.5 ui-monospace,Menlo,Consolas,monospace; }
+  textarea:focus { outline:2px solid var(--accent); }
+  #output { flex:1; min-height:320px; overflow:auto; background:var(--panel);
+    border:1px solid var(--border); border-radius:10px; padding:12px;
+    font:13px/1.6 ui-monospace,Menlo,Consolas,monospace; white-space:pre-wrap;
+    word-break:break-word; }
+  #output .k { color:var(--key); }
+  #output .s { color:var(--str); }
+  #output .n { color:var(--num); }
+  #output .b { color:var(--bool); }
+  #output .u { color:var(--null); }
+  #status { padding:0 24px 24px; color:var(--muted); font-size:.9rem; min-height:1.2em; }
+  #status.error { color:var(--null); }
+  details { margin:2px 0; }
+  summary { cursor:pointer; }
+  summary:hover { color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>JSON Formatter &amp; Viewer</h1>
+  <p class="sub">Paste JSON on the left, get a pretty, syntax-highlighted, collapsible view on the right. Everything runs locally in your browser — nothing is uploaded.</p>
+</header>
+<div class="toolbar">
+  <button class="primary" id="fmtBtn">Format</button>
+  <button id="minBtn">Minify</button>
+  <button id="copyBtn">Copy output</button>
+  <button id="clearBtn">Clear</button>
+  <button id="sampleBtn">Load sample</button>
+  <label style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.9rem;">
+    Indent
+    <select id="indentSel">
+      <option value="2">2 spaces</option>
+      <option value="4">4 spaces</option>
+      <option value="1">Tab</option>
+    </select>
+  </label>
+  <label style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.9rem;">
+    <input type="checkbox" id="collapseChk"> Collapse nested objects
+  </label>
+</div>
+<div class="panes">
+  <div class="pane">
+    <h2>Input</h2>
+    <textarea id="input" placeholder='{"name": "example", "tags": ["json", "tool"], "ok": true}' spellcheck="false"></textarea>
+  </div>
+  <div class="pane">
+    <h2>Output</h2>
+    <div id="output">Formatted JSON will appear here.</div>
+  </div>
+</div>
+<div id="status"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const input = $('input'), output = $('output'), status = $('status');
+
+function indentValue() {
+  const v = $('indentSel').value;
+  return v === '1' ? '\t' : Number(v);
+}
+
+function parseInput() {
+  const raw = input.value.trim();
+  if (!raw) throw new Error('Input is empty — paste some JSON first.');
+  return JSON.parse(raw);
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function highlight(jsonText) {
+  return escapeHtml(jsonText).replace(
+    /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false)\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+    (m, str, colon, bool) => {
+      if (str !== undefined) return colon
+        ? '<span class="k">' + str + '</span>' + colon
+        : '<span class="s">' + str + '</span>';
+      if (bool !== undefined) return '<span class="b">' + m + '</span>';
+      if (m === 'null') return '<span class="u">null</span>';
+      return '<span class="n">' + m + '</span>';
+    });
+}
+
+function collapsible(node, depth) {
+  const isObj = node && typeof node === 'object';
+  if (!isObj) return highlight(JSON.stringify(node));
+  const entries = Array.isArray(node)
+    ? node.map((v, i) => [i, v])
+    : Object.entries(node);
+  if (entries.length === 0) return highlight(JSON.stringify(node));
+  const open = Array.isArray(node) ? '[' : '{';
+  const close = Array.isArray(node) ? ']' : '}';
+  if (depth > 0 && $('collapseChk').checked) {
+    const inner = entries.map(([k, v]) => {
+      const key = Array.isArray(node) ? '' : '<span class="k">' + escapeHtml(JSON.stringify(k)) + '</span>: ';
+      return key + collapsible(v, depth + 1);
+    }).join(',\n');
+    return '<details><summary>' + open + ' … ' + entries.length + ' item' +
+      (entries.length > 1 ? 's' : '') + ' ' + close +
+      '</summary>' + inner + '\n' + close + '</details>';
+  }
+  const inner = entries.map(([k, v]) => {
+    const key = Array.isArray(node) ? '' : '<span class="k">' + escapeHtml(JSON.stringify(k)) + '</span>: ';
+    return key + collapsible(v, depth + 1);
+  }).join(',\n');
+  return open + '\n' + inner + '\n' + close;
+}
+
+function render() {
+  try {
+    const data = parseInput();
+    const pretty = JSON.stringify(data, null, indentValue());
+    output.innerHTML = $('collapseChk').checked
+      ? collapsible(data, 0)
+      : highlight(pretty);
+    const size = new Blob([pretty]).size;
+    status.textContent = 'Valid JSON · ' + size + ' bytes formatted.';
+    status.className = '';
+    return pretty;
+  } catch (e) {
+    output.textContent = 'Could not parse the input.';
+    status.textContent = 'Error: ' + e.message;
+    status.className = 'error';
+    return null;
+  }
+}
+
+$('fmtBtn').onclick = render;
+$('minBtn').onclick = () => {
+  try {
+    const data = parseInput();
+    output.textContent = JSON.stringify(data);
+    status.textContent = 'Minified.';
+    status.className = '';
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+    status.className = 'error';
+  }
+};
+$('copyBtn').onclick = async () => {
+  const text = output.innerText;
+  try {
+    await navigator.clipboard.writeText(text);
+    status.textContent = 'Copied to clipboard.';
+    status.className = '';
+  } catch (e) {
+    status.textContent = 'Copy failed — select the output manually.';
+    status.className = 'error';
+  }
+};
+$('clearBtn').onclick = () => {
+  input.value = '';
+  output.textContent = 'Formatted JSON will appear here.';
+  status.textContent = '';
+};
+$('sampleBtn').onclick = () => {
+  input.value = JSON.stringify({
+    project: 'json-formatter-viewer',
+    version: '1.0.0',
+    features: ['format', 'minify', 'highlight', 'collapse'],
+    stats: { lines: 42, valid: true, score: 9.5 },
+    tags: null
+  }, null, 2);
+  render();
+};
+input.addEventListener('input', () => { if (input.value.trim()) render(); });
+</script>
+</body>
+</html>
